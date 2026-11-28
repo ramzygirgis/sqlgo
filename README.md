@@ -1,51 +1,114 @@
 # sqlgo
 
-Generate type-safe Go code from raw SQL, in the spirit of [sqlc](https://github.com/sqlc-dev/sqlc).
+Write SQL, get type-safe Go.
 
-You rip raw SQL, then sqlgo reads your schema and generates go functions with typed parameters and result structs. All the type inference and mapping happens statically, so there's no reflection or ORM overhead at runtime.
+sqlgo reads your schema and queries, checks each query against the schema, and generates plain `database/sql` code. No config file, no reflection, no ORM.
 
-> **Status:** ongoing. The lexer and parser work for the supported SQL listed below. Schema replay and code generation are in progress.
+## Example
 
-## Goals
+```sql
+-- schema/001_users.sql
+CREATE TABLE users (
+    id INT PRIMARY KEY,
+    name TEXT NOT NULL,
+    bio TEXT,
+    active BOOLEAN NOT NULL,
+    created_at TIMESTAMP NOT NULL
+);
+```
 
-- Turn a wide range of raw SQL queries into generated Go code, with support for named params.
-- Replay all migrations to reconstruct the current schema, so generated code can be typechecked against it.
-- Maybe: generate docs from the schema and queries.
+```sql
+-- internal/users/queries.sql
+
+-- name: GetUser :one
+SELECT * FROM users WHERE id = $1;
+
+-- name: ListActiveUsers :many
+SELECT id, name FROM users WHERE active = TRUE;
+
+-- name: CreateUser :exec
+INSERT INTO users VALUES ($1, $2, $3, $4, $5);
+
+-- name: RenameUser :exec
+UPDATE users SET name = $1 WHERE id = $2;
+
+-- name: DeleteUser :exec
+DELETE FROM users WHERE id = $1;
+```
+
+Running `sqlgo generate` produces:
+
+```go
+// internal/models/models.go
+type User struct {
+	ID        int32
+	Name      string
+	Bio       sql.NullString
+	Active    bool
+	CreatedAt time.Time
+}
+
+// internal/users/queries.sql.go
+func GetUser(ctx context.Context, db models.DBTX, arg1 int32) (models.User, error)
+func ListActiveUsers(ctx context.Context, db models.DBTX) ([]models.User, error)
+func CreateUser(ctx context.Context, db models.DBTX, arg1 int32, arg2 string, arg3 sql.NullString, arg4 bool, arg5 time.Time) error
+func RenameUser(ctx context.Context, db models.DBTX, arg1 string, arg2 int32) error
+func DeleteUser(ctx context.Context, db models.DBTX, arg1 int32) error
+```
+
+`db` can be a `*sql.DB`, `*sql.Conn`, or `*sql.Tx`.
+
+## Usage
+
+```sh
+go install github.com/ramzygirgis/sqlgo@latest
+sqlgo generate    # from anywhere inside your module
+```
+
+## Conventions
+
+- **`schema/`** holds your migrations, applied in filename order. `*.down.sql` files are ignored.
+- **Query files** are `.sql` files in any package. `foo.sql` generates `foo.sql.go` beside it.
+- **`internal/models`** is generated: one struct per table, plus the `DBTX` interface.
+- Each query starts with `-- name: <Name> <:one | :many | :exec>`.
+  - `:one` returns `(T, error)`, and errors on zero rows (`sql.ErrNoRows`) or more than one row.
+  - `:many` returns `([]T, error)`.
+  - `:exec` returns `error`, and is the only option for `INSERT`, `UPDATE`, and `DELETE`.
+
+sqlgo only overwrites or deletes files it generated, and removes generated files whose `.sql` source is gone.
 
 ## Supported SQL
 
-| Feature | Status |
-|---|---|
-| `SELECT col, ... FROM table` / `SELECT *` | ✅ |
-| `WHERE` with `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=` | ✅ |
-| `AND` / `OR` with correct precedence, parentheses | ✅ |
-| String, number, and `$1`-style parameter literals | ✅ |
-| `CREATE TABLE [IF NOT EXISTS]` with `NOT NULL`, `PRIMARY KEY`, `DEFAULT` | ✅ |
-| `-- name: Foo :many` query annotations | in progress |
-| Migrations (`ALTER TABLE`, etc.) | in progress |
-| Code generation | in progress |
+- `CREATE TABLE [IF NOT EXISTS]` with `NOT NULL`, `PRIMARY KEY`, `DEFAULT`
+- `SELECT cols | * FROM t [WHERE ...]`
+- `INSERT INTO t [(cols)] VALUES (...)`
+- `UPDATE t SET col = ..., ... [WHERE ...]`
+- `DELETE FROM t [WHERE ...]`
+- `WHERE` with `=`, `<>`, `!=`, `<`, `>`, `<=`, `>=`, `AND`, `OR`, and parentheses
+- Values: `$1`-style parameters, strings, numbers, `TRUE`, `FALSE`, `NULL`
 
-## Repo structure
+| SQL | Go | Nullable |
+|---|---|---|
+| `TEXT` | `string` | `sql.NullString` |
+| `INT` | `int32` | `sql.NullInt32` |
+| `BOOLEAN` | `bool` | `sql.NullBool` |
+| `TIMESTAMP` | `time.Time` | `sql.NullTime` |
 
-```
-internal/
-  parsing/     lexer, parser, and AST types: raw SQL → AST
-  ir/          (planned) resolved, typed representation of queries
-  generator/   (planned) IR → Go source
-docs/          supported syntax and design notes
-main.go        dev entry point: runs sample queries through the parser
-```
+Generated SQL uses Postgres-style `$n` placeholders.
 
-The planned pipeline:
+## Not yet
 
-```
-SQL → lexer → tokens → parser → AST → analyzer + catalog → IR → generator → Go
-```
+- `ORDER BY`, `LIMIT`, `IS NULL`, `RETURNING`, joins
+- Parameter names (currently `arg1`, `arg2`, ...)
+- Type-checking whole `WHERE` expressions
+- `ALTER TABLE` in migrations
 
 ## Development
 
 ```sh
-go test ./...            # run all tests
-go run .                 # parse the sample queries in main.go
-go run . -lex            # also print tokens
+go test ./...
+```
+
+```
+SQL → lexing → parsing → catalog + analyzer → ir → codegen → Go
 ```
