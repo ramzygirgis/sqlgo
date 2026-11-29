@@ -11,6 +11,7 @@ type SelectStatement struct {
 	TableName   string
 	Where       Expr
 	All         bool
+	Limit       Expr
 }
 
 func (s *SelectStatement) statementMarker() {}
@@ -88,6 +89,14 @@ func (p *parser) parseSelect() (*SelectStatement, error) {
 		}
 	}
 
+	var limit Expr = nil
+	if p.acceptKeyword("LIMIT") {
+		limit, err = p.parseExpr()
+		if err != nil {
+			return &SelectStatement{}, err
+		}
+	}
+
 	if err := p.parseEnd(); err != nil {
 		return &SelectStatement{}, err
 	}
@@ -97,5 +106,6 @@ func (p *parser) parseSelect() (*SelectStatement, error) {
 		TableName:   tableName,
 		All:         all,
 		Where:       where,
+		Limit:       limit,
 	}, nil
 }
