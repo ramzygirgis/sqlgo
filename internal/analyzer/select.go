@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/ramzygirgis/sqlgo/internal/catalog"
@@ -24,16 +25,25 @@ func handleSelect(cat *catalog.Catalog, s *parsing.SelectStatement) (*Unannotate
 		return nil, err
 	}
 
-	var parameters []ir.Parameter
+	var params []Param = nil
 	if s.Where != nil {
-		params, err := collectAndInferWhereParams(table, s.Where)
+		params, err = collectAndInferWhereParams(table, s.Where)
 		if err != nil {
 			return nil, err
 		}
-		parameters, err = validateParameters(params)
+	}
+
+	if s.Limit != nil {
+		limitParams, err := checkLimit(s.Limit)
 		if err != nil {
 			return nil, err
 		}
+		params = append(params, limitParams...)
+	}
+
+	parameters, err := validateParameters(params)
+	if err != nil {
+		return nil, err
 	}
 
 	return &UnannotatedQuery{
@@ -79,6 +89,24 @@ func collectResultColumns(table *catalog.Table, s *parsing.SelectStatement) ([]i
 		}
 	}
 	return resultColumns, nil
+}
+
+func checkLimit(e parsing.Expr) ([]Param, error) {
+	switch v := e.(type) {
+	case *parsing.Literal:
+		if v.Kind != parsing.NumberLiteral {
+			return nil, fmt.Errorf("LIMIT must be a number, got %s", v.Body)
+		}
+		n, err := strconv.ParseInt(v.Body, 10, 64)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("LIMIT must be a non-negative integer, got %s", v.Body)
+		}
+		return nil, nil
+	case *parsing.Parameter:
+		return []Param{{index: v.Index, sqlType: ir.TypeInt, nullable: false}}, nil
+	default:
+		return nil, fmt.Errorf("LIMIT must be a number or a parameter")
+	}
 }
 
 func expandedSqlString(s *parsing.SelectStatement, columns []ir.Column) string {
