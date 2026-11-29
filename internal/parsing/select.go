@@ -38,6 +38,10 @@ func (s *SelectStatement) String() string {
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s.Where.String())
 	}
+	if s.Limit != nil {
+		sb.WriteString(" LIMIT ")
+		sb.WriteString(s.Limit.String())
+	}
 	sb.WriteString(";")
 	return sb.String()
 }
